@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Escape Room</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🗝️</text></svg>">
+<link rel="stylesheet" href="css/player.css">
+<style>html,body{margin:0;height:100%;background:#000}#game{position:fixed;inset:0}.err{color:#fff;font-family:system-ui;padding:2em}</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+</head>
+<body>
+<div id="game"></div>
+<script src="js/i18n.js"></script>
+<script src="js/art.js"></script>
+<script src="js/puzzles.js"></script>
+<script src="js/engine.js"></script>
+<script src="js/sample.js"></script>
+<script type="module" src="js/guide3d.js"></script>
+<script>
+(async function () {
+  const host = document.getElementById('game'), q = new URLSearchParams(location.search);
+  let game = null;
+  try {
+    const m = location.hash.match(/g=([\w-]+)/);
+    if (m) {
+      const b = atob(m[1].replace(/-/g, '+').replace(/_/g, '/')), bytes = Uint8Array.from(b, c => c.charCodeAt(0));
+      const ds = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+      game = JSON.parse(await new Response(ds).text());
+    } else if (q.get('file')) game = await (await fetch(q.get('file'))).json();
+    else game = SAMPLES.sampleGame();
+  } catch (e) { host.innerHTML = '<p class="err">Could not load this game / Impossible de charger ce jeu / No se pudo cargar el juego.<br>' + e.message + '</p>'; return; }
+  document.title = I18N.L(game.title, q.get('lang') || game.defaultLang);
+  ENGINE.run(host, game, { lang: q.get('lang') || undefined });
+})();
+</script>
+</body>
+</html>
