@@ -1,4 +1,4 @@
-/* 3D guide character (Three.js). Sculpted lathe/extrude geometry, tapered tube hair,
+/* 3D guide character (Three.js). Sculpted lathe/extrude geometry, CatmullRom tapered toon-shaded hair locks,
    canvas-texture anime face, nested bone hierarchy, idle animation, 3-point lighting, diorama pedestal. */
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -23,14 +23,39 @@ function taperTube(points, r0, opts = {}) {
     const taper = opts.taper ? opts.taper(t) : Math.pow(1 - t, 0.85) * (0.55 + 0.45 * Math.sin(Math.min(1, t * 4 + 0.35) * Math.PI / 2));
     for (let j = 0; j <= rSeg; j++) {
       const k = i * (rSeg + 1) + j, v = new THREE.Vector3().fromBufferAttribute(pos, k).sub(c);
-      // flatten into a ribbon along the binormal for stylized locks
-      const b = frames.binormals[i], along = v.dot(b);
-      v.addScaledVector(b, along * (flat - 1));
-      v.multiplyScalar(Math.max(taper, 0.002)); v.add(c); pos.setXYZ(k, v.x, v.y, v.z);
+      if (opts.center) {
+        // hair: widen the lock around the head and thin it radially so it lies on the scalp
+        const rad = c.clone().add(opts.center).normalize(), tan = frames.tangents[i];
+        const side = new THREE.Vector3().crossVectors(tan, rad).normalize(), up = new THREE.Vector3().crossVectors(side, tan).normalize();
+        const a = v.dot(side), b = v.dot(up);
+        v.copy(side).multiplyScalar(a * flat).addScaledVector(up, b * (opts.thin || 0.55));
+      } else {
+        // flatten into a ribbon along the binormal
+        const b = frames.binormals[i], along = v.dot(b);
+        v.addScaledVector(b, along * (flat - 1));
+      }
+      v.multiplyScalar(i === tSeg ? 0 : Math.max(taper, 0.002)); v.add(c); pos.setXYZ(k, v.x, v.y, v.z);
     }
+  }
+  if (opts.colors) {
+    const col = new Float32Array(pos.count * 3), cc = new THREE.Color();
+    for (let i = 0; i <= tSeg; i++) { cc.copy(opts.colors[0]).lerp(opts.colors[1], Math.pow(i / tSeg, 0.8)); for (let j = 0; j <= rSeg; j++) col.set([cc.r, cc.g, cc.b], (i * (rSeg + 1) + j) * 3); }
+    geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
   }
   geo.computeVertexNormals();
   return geo;
+}
+/* vertex-colour gradient along one axis (for the hair cap) */
+function paintGradient(geo, c0, c1, axis, from, to) {
+  const pos = geo.attributes.position, col = new Float32Array(pos.count * 3), cc = new THREE.Color();
+  for (let i = 0; i < pos.count; i++) { const t = Math.min(1, Math.max(0, (pos.getComponent(i, axis === 'y' ? 1 : 0) - from) / (to - from))); cc.copy(c0).lerp(c1, t); col.set([cc.r, cc.g, cc.b], i * 3); }
+  geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+}
+let TOON_RAMP = null;
+function toonRamp() {
+  if (TOON_RAMP) return TOON_RAMP;
+  TOON_RAMP = new THREE.DataTexture(new Uint8Array([70, 135, 195, 240]), 4, 1, THREE.RedFormat);
+  TOON_RAMP.minFilter = TOON_RAMP.magFilter = THREE.NearestFilter; TOON_RAMP.generateMipmaps = false; TOON_RAMP.needsUpdate = true; return TOON_RAMP;
 }
 /* capsule with tapered radius (thick top, thin bottom), hanging down from origin */
 function taperCapsule(r, len, endScale = 0.75, sx = 1, sz = 1) {
@@ -111,7 +136,7 @@ function buildCharacter(colors) {
     coat: new THREE.MeshStandardMaterial({ color: colors.coat, roughness: 0.92, side: THREE.DoubleSide }),
     coatDark: new THREE.MeshStandardMaterial({ color: shade(colors.coat, -0.35), roughness: 0.95, side: THREE.DoubleSide }),
     trim: new THREE.MeshStandardMaterial({ color: colors.trim, roughness: 0.5 }),
-    hair: new THREE.MeshStandardMaterial({ color: colors.hair, roughness: 0.32, metalness: 0.08, side: THREE.DoubleSide }),
+    hairToon: new THREE.MeshToonMaterial({ color: '#ffffff', vertexColors: true, gradientMap: toonRamp(), side: THREE.DoubleSide }),
     scarf: new THREE.MeshStandardMaterial({ color: colors.scarf, roughness: 0.85, side: THREE.DoubleSide }),
     leather: new THREE.MeshStandardMaterial({ color: '#3A241A', roughness: 0.55 }),
     pants: new THREE.MeshStandardMaterial({ color: '#2B2D42', roughness: 0.9 }),
@@ -155,34 +180,47 @@ function buildCharacter(colors) {
   // --- head: sculpted lathe with face texture (front at u = 0.5)
   const headMesh = mesh(new THREE.LatheGeometry(smoothProfile(HEAD_PROFILE, 64), 96, Math.PI, Math.PI * 2), faceMat, head);
   headMesh.scale.set(0.96, 1, 0.94);
-  // ears tucked under hair
-  [-1, 1].forEach(s => { const e = mesh(taperCapsule(0.028, 0.03, 0.6, 0.6, 1), M.skin, head, [s * 0.175, 0.04, -0.01]); e.rotation.z = s * 0.3; });
 
-  // --- hair: sculpted cap + tapered tube locks
-  mesh(lathe([[0.0, 0.29], [0.07, 0.283], [0.135, 0.252], [0.18, 0.2], [0.2, 0.12], [0.203, 0.06], [0.197, 0.04]], 64, true), M.hair, head).scale.set(1.02, 1, 0.98);
-  // back hair shell covering nape (back half only)
-  mesh(lathe([[0.199, 0.1], [0.205, 0.0], [0.19, -0.1], [0.15, -0.17], [0.13, -0.2]], 48, true, Math.PI / 2, Math.PI), M.hair, head).scale.set(1.02, 1, 1.05);
-  const strand = (pts, r, amp, flat = 1.6, parent = head) => {
-    const piv = grp(parent, pts[0]); const local = pts.map(p => [p[0] - pts[0][0], p[1] - pts[0][1], p[2] - pts[0][2]]);
-    mesh(taperTube(local, r, { flat, seg: 36 }), M.hair, piv); sway.push({ g: piv, amp, ph: Math.random() * 6.28, len: pts.length }); return piv;
+  // --- hair: scalp cap + CatmullRom locks with thick roots, sharp tips, root-to-tip toon gradient
+  const rootC = new THREE.Color(shade(colors.hair, -0.5)), tipC = new THREE.Color(shade(colors.hair, 0.12));
+  const capGeo = lathe([[0.0, 0.292], [0.07, 0.285], [0.135, 0.254], [0.181, 0.2], [0.199, 0.14], [0.2, 0.115]], 64, true);
+  paintGradient(capGeo, rootC, rootC.clone().lerp(tipC, 0.2), 'y', 0.29, 0.11);
+  mesh(capGeo, M.hairToon, head).scale.set(1.02, 1, 0.98);
+  const napeGeo = lathe([[0.2, 0.1], [0.206, 0.0], [0.192, -0.1], [0.156, -0.17], [0.132, -0.2]], 48, true, Math.PI / 2, Math.PI);
+  paintGradient(napeGeo, rootC, rootC.clone().lerp(tipC, 0.35), 'y', 0.1, -0.2);
+  mesh(napeGeo, M.hairToon, head).scale.set(1.02, 1, 1.05);
+  // polar helper around the head: a = 0 faces forward (+z)
+  const P = (a, r, y) => [Math.sin(a) * r, y, Math.cos(a) * r];
+  const lock = (pts, r, amp, flat = 1.7) => {
+    const piv = grp(head, pts[0]); const local = pts.map(p => [p[0] - pts[0][0], p[1] - pts[0][1], p[2] - pts[0][2]]);
+    const geo = taperTube(local, r, { flat, seg: 44, rSeg: 12, center: new THREE.Vector3(...pts[0]), thin: 0.6, taper: t => Math.pow(1 - t, 1.25) * (1 + 0.35 * Math.sin(Math.PI * Math.min(1, t * 1.6))), colors: [rootC, tipC] });
+    mesh(geo, M.hairToon, piv); sway.push({ g: piv, amp, ph: Math.random() * 6.28, len: pts.length }); return piv;
   };
-  // bangs: fan of locks across forehead, ending in points
-  for (let i = -4; i <= 4; i++) {
-    const a = i * 0.17, sx = Math.sin(a) * 0.17, sz = Math.cos(a) * 0.17, ex = Math.sin(a * 1.12) * 0.19, ez = Math.cos(a * 1.1) * 0.2;
-    strand([[sx * 0.6, 0.27, sz * 0.5], [sx * 1.05, 0.2, sz * 1.12], [ex * 1.02, 0.11, ez * 1.06], [ex * 1.05 + Math.sign(i) * 0.012, 0.045 - Math.abs(i) * 0.008, ez * 1.02]], 0.038, 0.03, 1.9);
-  }
-  // side locks framing the face
-  [-1, 1].forEach(s => {
-    strand([[s * 0.16, 0.16, 0.06], [s * 0.2, 0.05, 0.08], [s * 0.2, -0.08, 0.07], [s * 0.19, -0.2, 0.05], [s * 0.21, -0.3, 0.03]], 0.04, 0.05, 1.8);
-    strand([[s * 0.18, 0.14, -0.02], [s * 0.215, 0.02, -0.01], [s * 0.22, -0.12, -0.03], [s * 0.23, -0.26, -0.05]], 0.042, 0.06, 1.7);
+  // asymmetric bangs: swept toward the character's left, uneven lengths, gentle S-curve
+  const bangs = [[-1.15, 0.06, 0.04], [-0.9, 0.08, 0.046], [-0.66, 0.05, 0.05], [-0.42, 0.085, 0.052], [-0.18, 0.035, 0.054], [0.06, 0.075, 0.054], [0.3, 0.045, 0.052], [0.54, 0.0, 0.05], [0.78, -0.04, 0.046], [1.02, 0.02, 0.04]];
+  bangs.forEach(([a0, tipY, r], i) => {
+    const sw = 0.3 + i * 0.012, w = (i % 2 ? 1 : -1) * 0.045;
+    lock([P(a0 - 0.28, 0.1, 0.282), P(a0 - 0.06 + w, 0.19, 0.245), P(a0 + sw * 0.4 - w, 0.212, 0.18), P(a0 + sw * 0.78 + w, 0.21, (0.18 + tipY) / 2 + 0.01), P(a0 + sw, 0.203, tipY - 0.03)], r * 1.1, 0.025, 2.1);
   });
-  // long back locks flowing down the back
-  for (let i = 0; i < 9; i++) {
-    const a = Math.PI + (i - 4) * 0.22, sx = Math.sin(a) * 0.17, sz = Math.cos(a) * 0.17;
-    strand([[sx, 0.2, sz], [sx * 1.25, 0.02, sz * 1.25], [sx * 1.2, -0.2, sz * 1.25 - 0.02], [sx * 1.1, -0.42, sz * 1.15 - 0.05], [sx * 0.9, -0.62 - (i % 3) * 0.05, sz * 1.0 - 0.07]], 0.05, 0.07, 1.5);
+  // temple fillers where the cap ends above the ears
+  [-1, 1].forEach(s => [0.75, 0.95].forEach((a, j) => lock([P(s * a, 0.15, 0.25), P(s * (a + 0.2), 0.205, 0.17), P(s * (a + 0.28), 0.212, 0.08), P(s * (a + 0.24), 0.208, 0.0 - j * 0.03)], 0.045, 0.03, 1.9)));
+  // side locks framing the face, S-curve flow, left side longer than right
+  [[-1, -0.36, -0.28], [1, -0.26, -0.2]].forEach(([s, tipA, tipB]) => {
+    lock([P(s * 1.18, 0.17, 0.215), P(s * 1.32, 0.212, 0.08), P(s * 1.2, 0.218, -0.05), P(s * 1.38, 0.212, -0.17), P(s * 1.26, 0.22, tipA)], 0.046, 0.05, 1.8);
+    lock([P(s * 1.5, 0.16, 0.22), P(s * 1.62, 0.214, 0.06), P(s * 1.72, 0.222, -0.08), P(s * 1.6, 0.22, -0.2), P(s * 1.7, 0.21, tipB)], 0.044, 0.06, 1.7);
+  });
+  // sweeping back locks: alternating S-curves fanning down the back
+  for (let i = 0; i < 13; i++) {
+    const a = Math.PI + (i - 6) * 0.2, k = i % 2 ? 1 : -1, len = 0.58 + ((i * 7) % 4) * 0.04;
+    lock([P(a, 0.12, 0.25), P(a + k * 0.06, 0.214, 0.12), P(a - k * 0.1, 0.228, -0.08), P(a + k * 0.12, 0.215, -0.3), P(a - k * 0.06, 0.2, -0.3 - len * 0.45), P(a + k * 0.1, 0.17, -0.2 - len)], 0.056, 0.07, 1.5);
+  }
+  // crown layer: short locks that break up the cap silhouette
+  for (let i = 0; i < 7; i++) {
+    const a = 0.9 + i * 0.75;
+    lock([P(a, 0.03, 0.29), P(a + 0.2, 0.12, 0.285), P(a + 0.35, 0.19, 0.23), P(a + 0.45, 0.215, 0.15)], 0.03, 0.02, 1.4);
   }
   // ahoge (cowlick)
-  strand([[0, 0.28, 0.02], [0.02, 0.36, 0.0], [0.06, 0.4, -0.03], [0.09, 0.37, -0.05]], 0.016, 0.12, 1.2);
+  lock([[0, 0.28, 0.02], [0.02, 0.36, 0.0], [0.06, 0.4, -0.03], [0.09, 0.37, -0.05]], 0.016, 0.12, 1.2);
 
   // --- scarf: loop around collar + two flowing tails
   const loop = [];
@@ -315,8 +353,8 @@ export function createGuide(container, opts = {}) {
   const pMat = new THREE.PointsMaterial({ size: 0.045, map: glowSprite(), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, color: '#FFE6A8' });
   const points = new THREE.Points(pGeo, pMat); world.add(points);
 
-  const target = portrait ? new THREE.Vector3(0, 1.77, 0) : new THREE.Vector3(0, 1.0, 0);
-  camera.position.copy(portrait ? new THREE.Vector3(0.18, 1.82, 1.3) : new THREE.Vector3(1.2, 1.6, 4.8));
+  const target = portrait ? new THREE.Vector3(0, 1.86, 0) : new THREE.Vector3(0, 1.0, 0);
+  camera.position.copy(portrait ? new THREE.Vector3(0.2, 1.93, 1.35) : new THREE.Vector3(1.2, 1.6, 4.8));
   let controls = null;
   if (!portrait && opts.controls !== false) {
     controls = new OrbitControls(camera, renderer.domElement);
